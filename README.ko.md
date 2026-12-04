@@ -354,12 +354,16 @@ bun ~/.jcode/plugins/oh-am/src/adapters/jcode/jcode-entry.ts
     "maxAgeDays": 7
   },
 
-  // 관찰 컴팩션 (읽기 전용 리포트; 아래 "관찰 컴팩션" 참고)
+  // 관찰 컴팩션 (아래 "관찰 컴팩션" 참고)
   "compaction": {
     "enabled": false,
-    "baseUrl": "http://127.0.0.1:8017",
-    "keepThreshold": 0.35,
-    "importanceGuard": 2
+    "importanceGuard": 2,
+    "timeoutMs": 60000,
+    "llm": {
+      "baseUrl": "https://api.z.ai/api/coding/paas/v4",
+      "model": "glm-5.3-flash",
+      "apiKey": ""
+    }
   },
 
   // stderr 상세 로깅
@@ -411,18 +415,22 @@ opencode 채팅 세션은 전혀 건드리지 않는다. 이후 종료된 세션
 
 **1층 — 구조 룰 (모델 미사용).** 빈 관찰(title·narrative 모두 없음,
 5분 인리치먼트 그레이스 경과분)과 라이프사이클 텔레메트리 타입
-(`config_loaded`, `llm_params`, `step_finish`)은 jev 호출 없이 즉시
-드랍. 3,274관찰 벤치마크에서 노이즈의 ~85%가 여기서 식별됐고, 빈
-입력에 jev가 균일 0.512를 반환해 임계값으로 걸러지지 않는다는
-실측도 반영됨.
+(`config_loaded`, `llm_params`, `step_finish`)은 판정 LLM 호출 없이 즉시
+드랍. 3,274관찰 벤치마크에서 노이즈의 ~85%가 여기서 식별됐다.
 
-**2층 — jev 채점.** 나머지는 로컬
-[jevos](https://github.com/feder-cr/jev) 결정 모델(Jev 호환 System One
-서버, 기본 `http://127.0.0.1:8017`)로 채점:
+**2층 — LLM 판정.** 나머지는 `compaction.llm`에 설정한
+OpenAI-compatible chat completions 엔드포인트로 keep/drop 판정.
+40관찰씩 배치로, 동시성 2로 호출한다:
 
-- **keep** 조건: `keep_call >= 0.35` **또는** `importance >= 2`
-- 26세션 3,274관찰의 LLM 전수 교차판정으로 재검증: **false-drop 0**
-  (jev가 드랍한 81개 전부 LLM도 드랍 동의 — 라이프사이클 훅 노이즈)
+- **keep** 조건: 판정 LLM이 keep **또는** `importance >= 2`
+- 판정 에러·파싱 실패·모르는 id는 전부 keep 처리(fail-open).
+  429/5xx/네트워크 에러는 1회 재시도한다
+- 기본 타깃은 z.ai 코딩 플랜(`glm-5.3-flash`). 요청에는
+  `thinking: {type: "disabled"}`을 고정 — GLM-5.x는 기본이 thinking이라
+  분류 작업치고 지연·토큰이 크게 늘어난다
+- 이 판정기가 대체한 로컬
+  [jevos](https://github.com/feder-cr/jev) 서버는 상시 ~4GB를 잡아먹어
+  0.4.0에서 제거됐다
 
 **삭제 실행.** 드랍 판정은 감사로그가 남는 agentmemory forget 라우트로
 실제 삭제되고, 리포트에 `deletedAt`이 찍히며, 세션 요약이 재생성돼
@@ -439,10 +447,11 @@ opencode 채팅 세션은 전혀 건드리지 않는다. 이후 종료된 세션
 
 - 삭제는 컴팩션 활성 시 항상 실행 — 별도 설정 토글 없음
 - `OH_AM_COMPACTION_DELETE=off` — 삭제만 멈추는 비상 정지 (리포트는 계속
-  기록). 스코어링까지 끄려면 `compaction.enabled: false`
+  기록). 판정까지 끄려면 `compaction.enabled: false`
 - `OH_AM_COMPACTION=1` — 설정 수정 없이 한 번만 켜기
-- 채점 에러는 keep으로 처리(보수적). jevos에 전혀 접근할 수 없으면
-  컴팩션 단계를 건너뛰어 기존 파이프라인에 영향 없음
+- `OH_AM_LLM_API_KEY` env가 `compaction.llm.apiKey`보다 우선
+- 판정 LLM에 전혀 접근할 수 없으면 컴팩션 단계를 건너뛰어(1층 포함)
+  기존 파이프라인에 영향 없음 — 기존과 동일한 스킵 동작
 - 리포트 위치: `~/.local/share/oh-am/compaction/<sessionId>.json`
 
 ---

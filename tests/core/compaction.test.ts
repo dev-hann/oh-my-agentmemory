@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildState,
+  buildJudgeItem,
   compactObservations,
   dropRate,
   shouldKeep,
@@ -9,34 +9,54 @@ import {
   type CompactObservation,
 } from "../../src/core/compaction.js";
 
-const THRESHOLDS = { keepThreshold: 0.35, importanceGuard: 2 };
+const THRESHOLDS = { importanceGuard: 2 };
 
 describe("shouldKeep", () => {
-  it("keeps when keep_call is at or above the threshold", () => {
-    expect(shouldKeep(0.35, 0, THRESHOLDS).kept).toBe(true);
-    expect(shouldKeep(0.9, 0, THRESHOLDS).kept).toBe(true);
+  it("keeps when the judge says keep", () => {
+    expect(shouldKeep(true, 0, THRESHOLDS).kept).toBe(true);
   });
 
-  it("drops when keep_call is below the threshold and importance is low", () => {
-    const r = shouldKeep(0.34, 1, THRESHOLDS);
+  it("drops when the judge says drop and importance is low", () => {
+    const r = shouldKeep(false, 1, THRESHOLDS);
     expect(r.kept).toBe(false);
     expect(r.guarded).toBe(false);
   });
 
-  it("guards by importance regardless of keep_call", () => {
-    const r = shouldKeep(0.01, 2, THRESHOLDS);
+  it("guards by importance regardless of the verdict", () => {
+    const r = shouldKeep(false, 2, THRESHOLDS);
     expect(r.kept).toBe(true);
     expect(r.guarded).toBe(true);
   });
 
-  it("keeps conservatively when the score is null (scoring error)", () => {
+  it("keeps conservatively when the verdict is null (scoring error)", () => {
     const r = shouldKeep(null, 0, THRESHOLDS);
     expect(r.kept).toBe(true);
     expect(r.guarded).toBe(false);
   });
 
   it("treats missing importance as zero", () => {
-    expect(shouldKeep(0.1, undefined as unknown as number, THRESHOLDS).kept).toBe(false);
+    expect(shouldKeep(false, undefined as unknown as number, THRESHOLDS).kept).toBe(false);
+  });
+});
+
+describe("judge-protected types", () => {
+  it("never deletes a protected type even on a confident judge drop", () => {
+    const observations: CompactObservation[] = [
+      { id: "dec", type: "decision", title: "Adopted token-based spacing", narrative: "Migrated spacing to tokens.", importance: 0 },
+      { id: "plain", type: "other", title: "Listed directory", narrative: "node_modules, src, dist.", importance: 0 },
+    ];
+    const scores = new Map<string, boolean | null>([
+      ["dec", false],
+      ["plain", false],
+    ]);
+    const result = compactObservations("g", observations, scores, THRESHOLDS, {
+      sessionId: "s",
+      project: null,
+    });
+    const byId = new Map(result.verdicts.map((v) => [v.id, v]));
+    expect(byId.get("dec")?.kept).toBe(true);
+    expect(byId.get("dec")?.guarded).toBe(true);
+    expect(byId.get("plain")?.kept).toBe(false); // unprotected → deletable
   });
 });
 
@@ -47,10 +67,10 @@ describe("compactObservations", () => {
     { id: "c", importance: 0, title: "t-c", narrative: "n-c" },
     { id: "d", importance: 3, title: "t-d", narrative: "n-d" },
   ];
-  const scores = new Map<string, number | null>([
-    ["a", 0.01],
-    ["b", 0.8],
-    ["c", 0.2],
+  const scores = new Map<string, boolean | null>([
+    ["a", false],
+    ["b", true],
+    ["c", false],
     ["d", null],
   ]);
 
@@ -62,12 +82,12 @@ describe("compactObservations", () => {
 
   it("classifies keep/drop/guard/error per observation", () => {
     const byId = new Map(result.verdicts.map((v) => [v.id, v]));
-    expect(byId.get("a")?.kept).toBe(true);
+    expect(byId.get("a")?.kept).toBe(true); // importance guard wins over judge drop
     expect(byId.get("a")?.guarded).toBe(true);
-    expect(byId.get("b")?.kept).toBe(true);
+    expect(byId.get("b")?.kept).toBe(true); // judge keep
     expect(byId.get("b")?.guarded).toBe(false);
-    expect(byId.get("c")?.kept).toBe(false);
-    expect(byId.get("d")?.kept).toBe(true);
+    expect(byId.get("c")?.kept).toBe(false); // judge drop
+    expect(byId.get("d")?.kept).toBe(true); // judge error → fail-open keep
   });
 
   it("counts stats consistently", () => {
@@ -137,7 +157,7 @@ describe("compactObservations with structural noise", () => {
     { id: "real", type: "post_tool_use", title: "t", narrative: "n", importance: 0 },
   ];
 
-  it("forces structural drops without a jev score", () => {
+  it("forces structural drops without a judge verdict", () => {
     const result = compactObservations("g", observations, new Map(), THRESHOLDS, {
       sessionId: "s",
       project: null,
@@ -147,7 +167,7 @@ describe("compactObservations with structural noise", () => {
     expect(byId.get("empty")?.reason).toBe("empty");
     expect(byId.get("telemetry")?.kept).toBe(false);
     expect(byId.get("telemetry")?.reason).toBe("lifecycle-telemetry");
-    expect(byId.get("real")?.reason).toBe("jev-error"); // no score provided
+    expect(byId.get("real")?.reason).toBe("llm-error"); // no verdict provided
     expect(byId.get("real")?.kept).toBe(true); // fail-open keeps unscored
   });
 
@@ -155,7 +175,7 @@ describe("compactObservations with structural noise", () => {
     const result = compactObservations(
       "g",
       observations,
-      new Map([["real", 0.9]]),
+      new Map([["real", true]]),
       THRESHOLDS,
       { sessionId: "s", project: null },
     );
@@ -168,18 +188,18 @@ describe("compactObservations with structural noise", () => {
     const result = compactObservations(
       "g",
       observations,
-      new Map([["real", 0.2]]),
+      new Map([["real", false]]),
       THRESHOLDS,
       { sessionId: "s", project: null },
     );
     expect(result.scoredCount).toBe(1);
     expect(result.errorCount).toBe(0);
-    expect(result.droppedCount).toBe(3); // empty + telemetry + real(0.2 < 0.35)
+    expect(result.droppedCount).toBe(3); // empty + telemetry + judge drop
   });
 });
 
-describe("buildState", () => {
-  it("truncates long fields to the calibrated limits", () => {
+describe("buildJudgeItem", () => {
+  it("carries the id and truncates long fields to the calibrated limits", () => {
     const obs: CompactObservation = {
       id: "x",
       type: "file_read",
@@ -189,18 +209,19 @@ describe("buildState", () => {
       files: ["a.ts", "b.ts", "c.ts", "d.ts"],
       importance: 1,
     };
-    const state = buildState("goal", obs) as Record<string, unknown>;
-    expect((state.title as string).length).toBe(120);
-    expect((state.narrative as string).length).toBe(400);
-    expect((state.facts as string).length).toBeLessThanOrEqual(300);
-    expect(state.files).toEqual(["a.ts", "b.ts", "c.ts"]);
+    const item = buildJudgeItem(obs) as Record<string, unknown>;
+    expect(item.id).toBe("x");
+    expect((item.title as string).length).toBe(120);
+    expect((item.narrative as string).length).toBe(400);
+    expect((item.facts as string).length).toBeLessThanOrEqual(300);
+    expect(item.files).toEqual(["a.ts", "b.ts", "c.ts"]);
   });
 
   it("defaults nullish fields to empty shapes", () => {
-    const state = buildState("g", { id: "x" }) as Record<string, unknown>;
-    expect(state.title).toBe("");
-    expect(state.files).toEqual([]);
-    expect(state.type).toBe(null);
+    const item = buildJudgeItem({ id: "x" }) as Record<string, unknown>;
+    expect(item.title).toBe("");
+    expect(item.files).toEqual([]);
+    expect(item.type).toBe(null);
   });
 });
 

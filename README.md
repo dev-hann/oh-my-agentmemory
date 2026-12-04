@@ -367,9 +367,13 @@ Create `~/.config/opencode/oh-am.jsonc`:
   // observation compaction (see "Observation compaction")
   "compaction": {
     "enabled": false,
-    "baseUrl": "http://127.0.0.1:8017",
-    "keepThreshold": 0.35,
-    "importanceGuard": 2
+    "importanceGuard": 2,
+    "timeoutMs": 60000,
+    "llm": {
+      "baseUrl": "https://api.z.ai/api/coding/paas/v4",
+      "model": "glm-5.3-flash",
+      "apiKey": ""
+    }
   },
 
   // verbose stderr logging
@@ -424,18 +428,21 @@ goes idle, using a two-layer filter:
 **Layer 1 — structural (no model).** Empty observations (no title *and*
 no narrative, older than a 5-minute enrichment grace) and lifecycle
 telemetry types (`config_loaded`, `llm_params`, `step_finish`) are dropped
-outright without calling jev. A 3,274-observation benchmark showed ~85% of
-noise is identifiable this way, and jev returns a uniform 0.512 on empty
-state that no threshold can filter.
+outright without calling the judge. A 3,274-observation benchmark showed
+~85% of noise is identifiable this way.
 
-**Layer 2 — jev.** Everything else is scored by a local
-[jevos](https://github.com/feder-cr/jev) decision model (a Jev-compatible
-System One server, default `http://127.0.0.1:8017`):
+**Layer 2 — LLM judge.** Everything else is judged keep/drop by the
+OpenAI-compatible chat completions endpoint configured under
+`compaction.llm`, in batches of 40 observations with 2-way concurrency:
 
-- **keep** iff `keep_call >= 0.35` **OR** `importance >= 2`
-- Cross-validated by full LLM re-judgment of 3,274 observations across 26
-  sessions: **false-drop 0** (jev never dropped something the LLM kept),
-  all 81 jev drops confirmed as lifecycle-hook noise
+- **keep** iff the judge says keep **OR** `importance >= 2`
+- Judge errors, unparsable batches, and unknown ids default to keep
+  (fail-open); requests retry once on 429/5xx/network errors
+- The bundled default target is the z.ai coding plan (`glm-5.3-flash`);
+  requests pin `thinking: {type: "disabled"}` because GLM-5.x models think
+  by default, roughly doubling latency on a classification task
+- The local [jevos](https://github.com/feder-cr/jev) server this replaced
+  held ~4 GB resident around the clock; removed in 0.4.0
 
 **Deletion.** Drop verdicts are deleted for real via the audit-logged
 agentmemory forget route, the report is stamped with `deletedAt`, and the
@@ -456,9 +463,10 @@ over time.
   config toggle
 - `OH_AM_COMPACTION_DELETE=off` — emergency brake that stops deletion
   (reports are still written); disable `compaction.enabled` to stop
-  scoring as well
-- Scoring errors default to keep (conservative); if jevos is entirely
-  unreachable the compaction step is skipped entirely
+  judging as well
+- `OH_AM_LLM_API_KEY` env var wins over `compaction.llm.apiKey`
+- If the judge is entirely unreachable the compaction step is skipped
+  entirely (including layer 1) — same skip behavior as before
 - Reports live at `~/.local/share/oh-am/compaction/<sessionId>.json`
 
 ---

@@ -2,22 +2,23 @@
  * Observation compaction — two-layer decision logic.
  *
  * Layer 1 (structural, no model): empty observations and lifecycle telemetry
- * event types are dropped outright without calling jev. Benchmark (2026-10-02,
- * 3,274 obs) showed ~85% of noise is identifiable by type/emptiness alone, and
- * jev returns a uniform 0.512 on empty state which no threshold can filter.
+ * event types are dropped outright without calling the judge LLM. Benchmark
+ * (2026-10-02, 3,274 obs) showed ~85% of noise is identifiable by
+ * type/emptiness alone.
  *
- * Layer 2 (model): remaining observations are scored by a local System One
- * decision model (jevos) answering one noul question per observation. The
- * verdict rule was calibrated on a 106-observation labeled corpus and
- * re-validated by full LLM cross-judgment (false-drop 0/3,274):
+ * Layer 2 (model): remaining observations are judged keep/drop by a
+ * configurable LLM (see the adapter's compaction-judge.ts — replaces the
+ * local jevos server, removed in 0.4.0 for its ~4 GB resident footprint).
+ * The rule:
  *
- *   keep iff keep_call >= 0.35 OR importance >= 2
+ *   keep iff the judge says keep OR importance >= 2
  *
  * Everything here is data-in/data-out; the adapter owns fetch, file I/O,
  * deletion, and timeouts.
  */
 
-export const KEEP_CALL_INSTRUCTIONS =
+/** The compaction keep/drop rule, sent to the judge LLM. */
+export const JUDGE_INSTRUCTIONS =
   "Knowing that this event or tool call happened, with its input, still matters for the ongoing task.";
 
 /** Event types that are pure lifecycle telemetry regardless of payload. */
@@ -27,8 +28,26 @@ const LIFECYCLE_TELEMETRY_TYPES = new Set([
   "step_finish",
 ]);
 
+/**
+ * Compressed (server-classified) observation types that must never be
+ * deleted, no matter what the judge says. The server's own classifier already
+ * judged these valuable, and it re-rates importance unreliably — on 0.9.34 a
+ * "decision" observation was compressed down to importance 0 and then
+ * high-confidence-dropped by the judge. Protection is the safe direction:
+ * worst case an undeleted observation costs context, not lost facts.
+ */
+const JUDGE_PROTECTED_TYPES = new Set([
+  "decision",
+  "lesson",
+  "error",
+  "insight",
+  "instruction",
+  "preference",
+  "fact",
+]);
+
 export type StructuralDropReason = "empty" | "lifecycle-telemetry";
-export type VerdictReason = StructuralDropReason | "jev" | "jev-error";
+export type VerdictReason = StructuralDropReason | "llm" | "llm-error";
 
 export interface CompactObservation {
   id: string;
@@ -44,17 +63,18 @@ export interface CompactObservation {
 
 export interface ObservationScore {
   id: string;
-  keepCall: number | null;
+  /** Judge verdict; null when the observation could not be scored. */
+  keep: boolean | null;
 }
 
 export interface CompactionThresholds {
-  keepThreshold: number;
   importanceGuard: number;
 }
 
 export interface CompactionVerdict {
   id: string;
-  keepCall: number | null;
+  /** Judge verdict; null when the observation could not be scored. */
+  keep: boolean | null;
   importance: number;
   kept: boolean;
   guarded: boolean;
@@ -78,12 +98,13 @@ export interface CompactionResult {
   createdAt: string;
 }
 
-export function buildState(
-  goal: string,
-  obs: CompactObservation,
-): Record<string, unknown> {
+/**
+ * One observation as the judge LLM sees it. The calibrated truncation limits
+ * keep a 40-observation batch around 2k prompt tokens.
+ */
+export function buildJudgeItem(obs: CompactObservation): Record<string, unknown> {
   return {
-    goal,
+    id: obs.id,
     type: obs.type ?? null,
     title: truncate(obs.title ?? "", 120),
     narrative: truncate(obs.narrative ?? "", 400),
@@ -108,12 +129,13 @@ export const ENRICHMENT_GRACE_MS = 5 * 60 * 1000;
 
 /**
  * Layer-1 structural filter. Returns the forced-drop reason, or null when the
- * observation needs Layer-2 (jev) judgment.
+ * observation needs Layer-2 (judge LLM) judgment.
  *
  * The "empty" verdict is age-gated (see ENRICHMENT_GRACE_MS) so pending
  * enrichment can never be mistaken for permanent emptiness. Type-blocklisted
  * telemetry needs no gate — a null type simply never matches the blocklist
- * and falls through to jev (fail-open keep) until enrichment assigns a type.
+ * and falls through to the judge (fail-open keep) until enrichment assigns a
+ * type.
  */
 export function structuralDropReason(
   obs: CompactObservation,
@@ -145,34 +167,34 @@ function snapshotOf(obs: CompactObservation): {
 }
 
 export function shouldKeep(
-  keepCall: number | null,
+  keep: boolean | null,
   importance: number,
   thresholds: CompactionThresholds,
 ): { kept: boolean; guarded: boolean } {
   if ((importance ?? 0) >= thresholds.importanceGuard) {
     return { kept: true, guarded: true };
   }
-  if (keepCall === null) {
+  if (keep === null) {
     return { kept: true, guarded: false };
   }
-  return { kept: keepCall >= thresholds.keepThreshold, guarded: false };
+  return { kept: keep, guarded: false };
 }
 
 export function compactObservations(
   goal: string,
   observations: CompactObservation[],
-  scores: Map<string, number | null>,
+  scores: Map<string, boolean | null>,
   thresholds: CompactionThresholds,
   meta: { sessionId: string; project: string | null; createdAt?: string },
 ): CompactionResult {
   const verdicts: CompactionVerdict[] = observations.map((obs) => {
-    const keepCall = scores.get(obs.id) ?? null;
+    const keep = scores.get(obs.id) ?? null;
     const importance = obs.importance ?? 0;
     const structural = structuralDropReason(obs);
     if (structural) {
       return {
         id: obs.id,
-        keepCall: null,
+        keep: null,
         importance,
         kept: false,
         guarded: false,
@@ -180,27 +202,30 @@ export function compactObservations(
         snapshot: snapshotOf(obs),
       };
     }
-    const { kept, guarded } = shouldKeep(keepCall, importance, thresholds);
-    const reason: VerdictReason = keepCall === null ? "jev-error" : "jev";
+    const { kept, guarded } = shouldKeep(keep, importance, thresholds);
+    const reason: VerdictReason = keep === null ? "llm-error" : "llm";
+    // Type backstop: the classifier already said this is valuable, so a judge
+    // drop must not delete it (see JUDGE_PROTECTED_TYPES).
+    const typeProtected = !kept && JUDGE_PROTECTED_TYPES.has(obs.type ?? "");
     const verdict: CompactionVerdict = {
       id: obs.id,
-      keepCall,
+      keep,
       importance,
-      kept,
-      guarded,
+      kept: kept || typeProtected,
+      guarded: guarded || typeProtected,
       reason,
     };
     if (!kept) verdict.snapshot = snapshotOf(obs);
     return verdict;
   });
-  const scoredCount = verdicts.filter((v) => v.reason === "jev").length;
+  const scoredCount = verdicts.filter((v) => v.reason === "llm").length;
   const keptCount = verdicts.filter((v) => v.kept).length;
   return {
     sessionId: meta.sessionId,
     project: meta.project,
     goal,
     scoredCount,
-    errorCount: verdicts.filter((v) => v.reason === "jev-error").length,
+    errorCount: verdicts.filter((v) => v.reason === "llm-error").length,
     keptCount,
     droppedCount: verdicts.length - keptCount,
     verdicts,

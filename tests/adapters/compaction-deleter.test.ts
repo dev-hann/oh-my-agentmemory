@@ -29,7 +29,7 @@ function makeResult(verdicts: CompactionResult["verdicts"]): CompactionResult {
     sessionId: "ses_test",
     project: null,
     goal: "g",
-    scoredCount: verdicts.filter((v) => v.reason === "jev").length,
+    scoredCount: verdicts.filter((v) => v.reason === "llm").length,
     errorCount: 0,
     keptCount: verdicts.filter((v) => v.kept).length,
     droppedCount: verdicts.filter((v) => !v.kept).length,
@@ -58,9 +58,9 @@ describe("deleteDroppedObservations", () => {
   it("deletes drop verdicts, stamps deletedAt, rewrites report, re-summarizes", async () => {
     mockedForget.mockResolvedValueOnce(true);
     const result = makeResult([
-      { id: "keep1", keepCall: 0.8, importance: 1, kept: true, guarded: false, reason: "jev" },
-      { id: "drop1", keepCall: 0.2, importance: 1, kept: false, guarded: false, reason: "jev" },
-      { id: "drop2", keepCall: null, importance: 0, kept: false, guarded: false, reason: "empty" },
+      { id: "keep1", keep: true, importance: 1, kept: true, guarded: false, reason: "llm" },
+      { id: "drop1", keep: false, importance: 1, kept: false, guarded: false, reason: "llm" },
+      { id: "drop2", keep: null, importance: 0, kept: false, guarded: false, reason: "empty" },
     ]);
 
     const n = await deleteDroppedObservations(result, CFG);
@@ -76,7 +76,7 @@ describe("deleteDroppedObservations", () => {
 
   it("never deletes guarded verdicts (they are kept by construction)", async () => {
     const result = makeResult([
-      { id: "guard1", keepCall: 0.01, importance: 5, kept: true, guarded: true, reason: "jev" },
+      { id: "guard1", keep: false, importance: 5, kept: true, guarded: true, reason: "llm" },
     ]);
 
     const n = await deleteDroppedObservations(result, CFG);
@@ -88,8 +88,8 @@ describe("deleteDroppedObservations", () => {
   it("skips already-deleted verdicts (retry idempotence)", async () => {
     mockedForget.mockResolvedValueOnce(true);
     const result = makeResult([
-      { id: "done", keepCall: 0.2, importance: 1, kept: false, guarded: false, reason: "jev", deletedAt: "2026-10-01T00:00:00Z" },
-      { id: "pending", keepCall: 0.2, importance: 1, kept: false, guarded: false, reason: "jev" },
+      { id: "done", keep: false, importance: 1, kept: false, guarded: false, reason: "llm", deletedAt: "2026-10-01T00:00:00Z" },
+      { id: "pending", keep: false, importance: 1, kept: false, guarded: false, reason: "llm" },
     ]);
 
     const n = await deleteDroppedObservations(result, CFG);
@@ -101,7 +101,7 @@ describe("deleteDroppedObservations", () => {
   it("returns 0 without side effects when the env brake is set", async () => {
     process.env.OH_AM_COMPACTION_DELETE = "off";
     const result = makeResult([
-      { id: "drop1", keepCall: 0.2, importance: 1, kept: false, guarded: false, reason: "jev" },
+      { id: "drop1", keep: false, importance: 1, kept: false, guarded: false, reason: "llm" },
     ]);
 
     const n = await deleteDroppedObservations(result, CFG);
@@ -114,7 +114,7 @@ describe("deleteDroppedObservations", () => {
   it("fail-open: API failure leaves verdicts unmarked for retry", async () => {
     mockedForget.mockResolvedValue(false);
     const result = makeResult([
-      { id: "drop1", keepCall: 0.2, importance: 1, kept: false, guarded: false, reason: "jev" },
+      { id: "drop1", keep: false, importance: 1, kept: false, guarded: false, reason: "llm" },
     ]);
 
     const n = await deleteDroppedObservations(result, CFG);
@@ -127,7 +127,7 @@ describe("deleteDroppedObservations", () => {
 
   it("no-op when nothing is droppable", async () => {
     const result = makeResult([
-      { id: "keep1", keepCall: 0.8, importance: 1, kept: true, guarded: false, reason: "jev" },
+      { id: "keep1", keep: true, importance: 1, kept: true, guarded: false, reason: "llm" },
     ]);
 
     const n = await deleteDroppedObservations(result, CFG);

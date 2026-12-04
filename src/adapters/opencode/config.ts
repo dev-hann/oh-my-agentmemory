@@ -173,14 +173,21 @@ export function validateConfig(raw: unknown): OhAmConfig {
       if (c.enabled !== undefined && typeof c.enabled !== "boolean") {
         errors.push("compaction.enabled must be a boolean");
       }
-      if (c.baseUrl !== undefined && typeof c.baseUrl !== "string") {
-        errors.push("compaction.baseUrl must be a string");
-      }
-      if (
-        c.keepThreshold !== undefined &&
-        (typeof c.keepThreshold !== "number" || c.keepThreshold < 0 || c.keepThreshold > 1)
-      ) {
-        errors.push("compaction.keepThreshold must be a number between 0 and 1");
+      if (c.llm !== undefined) {
+        if (typeof c.llm !== "object" || c.llm === null) {
+          errors.push("compaction.llm must be an object");
+        } else {
+          const l = c.llm as Record<string, unknown>;
+          if (l.baseUrl !== undefined && typeof l.baseUrl !== "string") {
+            errors.push("compaction.llm.baseUrl must be a string");
+          }
+          if (l.model !== undefined && typeof l.model !== "string") {
+            errors.push("compaction.llm.model must be a string");
+          }
+          if (l.apiKey !== undefined && typeof l.apiKey !== "string") {
+            errors.push("compaction.llm.apiKey must be a string");
+          }
+        }
       }
       if (
         c.importanceGuard !== undefined &&
@@ -235,6 +242,7 @@ function readConfigFile(filePath: string): OhAmConfig | null {
  *   env var > config file > default
  *
  * For url/secret: AGENTMEMORY_URL / AGENTMEMORY_SECRET env vars win.
+ * For compaction.llm.apiKey: OH_AM_LLM_API_KEY env var wins.
  * For mode: OH_AM_MODE env var > config.mode > "auto".
  * For disabled: OH_AM_DISABLE env (comma list) > config.disabled > empty set.
  *   OH_AM_DISABLE takes precedence so users can override without editing
@@ -313,15 +321,23 @@ export function mergeConfig(
     maxAgeDays: gcFile.maxAgeDays ?? DEFAULT_CONFIG.sessionGc.maxAgeDays,
   };
 
-  // compaction (per-field defaults; env OH_AM_COMPACTION=1 forces enable)
+  // compaction (per-field defaults; env OH_AM_COMPACTION=1 forces enable,
+  // env OH_AM_LLM_API_KEY wins over llm.apiKey)
   const cpFile = fileConfig?.compaction ?? {};
+  const llmFile = cpFile.llm ?? {};
   const compaction = {
     enabled:
       env.OH_AM_COMPACTION === "1"
         ? true
         : cpFile.enabled ?? DEFAULT_CONFIG.compaction.enabled,
-    baseUrl: cpFile.baseUrl ?? DEFAULT_CONFIG.compaction.baseUrl,
-    keepThreshold: cpFile.keepThreshold ?? DEFAULT_CONFIG.compaction.keepThreshold,
+    llm: {
+      baseUrl: llmFile.baseUrl ?? DEFAULT_CONFIG.compaction.llm.baseUrl,
+      model: llmFile.model ?? DEFAULT_CONFIG.compaction.llm.model,
+      apiKey:
+        env.OH_AM_LLM_API_KEY ??
+        llmFile.apiKey ??
+        DEFAULT_CONFIG.compaction.llm.apiKey,
+    },
     importanceGuard:
       cpFile.importanceGuard ?? DEFAULT_CONFIG.compaction.importanceGuard,
     timeoutMs: cpFile.timeoutMs ?? DEFAULT_CONFIG.compaction.timeoutMs,

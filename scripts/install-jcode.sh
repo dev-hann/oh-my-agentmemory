@@ -171,6 +171,7 @@ install_all() {
      "${SRC_ROOT}/adapters/opencode/client.ts" \
      "${SRC_ROOT}/adapters/opencode/mode.ts" \
      "${SRC_ROOT}/adapters/opencode/compaction-runner.ts" \
+     "${SRC_ROOT}/adapters/opencode/compaction-judge.ts" \
      "${SRC_ROOT}/adapters/opencode/compaction-deleter.ts" \
      "$PLUGIN_DIR/src/adapters/opencode/" 2>/dev/null || true
   cp -r "${SRC_ROOT}/adapters/opencode/hooks/." "$PLUGIN_DIR/src/adapters/opencode/hooks/"

@@ -142,3 +142,64 @@ describe("sessionGc", () => {
     expect(() => validateConfig({ sessionGc: { maxAgeDays: 0 } })).toThrow(/maxAgeDays/);
   });
 });
+
+describe("compaction", () => {
+  it("defaults the judge off with empty llm fields", () => {
+    const r = mergeConfig(null, {});
+    expect(r.compaction.enabled).toBe(false);
+    expect(r.compaction.llm.baseUrl).toBe("");
+    expect(r.compaction.llm.model).toBe("");
+    expect(r.compaction.llm.apiKey).toBe("");
+    expect(r.compaction.importanceGuard).toBe(2);
+    expect(r.compaction.timeoutMs).toBe(60000);
+    expect(r.compaction.maxObservations).toBe(500);
+    expect(r.compaction.outputDir).toBe("~/.local/share/oh-am/compaction");
+  });
+
+  it("merges llm fields from config", () => {
+    const cfg: OhAmConfig = {
+      compaction: { enabled: true, llm: { baseUrl: "http://llm:1", model: "m" } },
+    };
+    const r = mergeConfig(cfg, {});
+    expect(r.compaction.enabled).toBe(true);
+    expect(r.compaction.llm.baseUrl).toBe("http://llm:1");
+    expect(r.compaction.llm.model).toBe("m");
+    expect(r.compaction.llm.apiKey).toBe("");
+  });
+
+  it("OH_AM_LLM_API_KEY env wins over config llm.apiKey", () => {
+    const cfg: OhAmConfig = { compaction: { llm: { apiKey: "from-file" } } };
+    const r = mergeConfig(cfg, { OH_AM_LLM_API_KEY: "from-env" });
+    expect(r.compaction.llm.apiKey).toBe("from-env");
+  });
+
+  it("config llm.apiKey used when no env", () => {
+    const cfg: OhAmConfig = { compaction: { llm: { apiKey: "from-file" } } };
+    const r = mergeConfig(cfg, {});
+    expect(r.compaction.llm.apiKey).toBe("from-file");
+  });
+
+  it("OH_AM_COMPACTION=1 forces enable", () => {
+    const r = mergeConfig(null, { OH_AM_COMPACTION: "1" });
+    expect(r.compaction.enabled).toBe(true);
+  });
+
+  it("rejects malformed compaction", () => {
+    expect(() => validateConfig({ compaction: "on" })).toThrow(/compaction/);
+    expect(() =>
+      validateConfig({ compaction: { enabled: "yes" } }),
+    ).toThrow(/compaction.enabled/);
+    expect(() =>
+      validateConfig({ compaction: { llm: "http://x" } }),
+    ).toThrow(/compaction.llm/);
+    expect(() =>
+      validateConfig({ compaction: { llm: { model: 5 } } }),
+    ).toThrow(/llm.model/);
+    expect(() =>
+      validateConfig({ compaction: { llm: { baseUrl: 5 } } }),
+    ).toThrow(/llm.baseUrl/);
+    expect(() =>
+      validateConfig({ compaction: { llm: { apiKey: 5 } } }),
+    ).toThrow(/llm.apiKey/);
+  });
+});

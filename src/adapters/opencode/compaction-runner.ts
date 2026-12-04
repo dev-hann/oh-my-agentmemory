@@ -1,11 +1,11 @@
 /**
  * compaction-runner — adapter glue for observation compaction.
  *
- * On session idle, fetches the session's observations from agentmemory,
- * scores each with the local jevos decision model (/v1/systemone), applies
- * the calibrated verdict rule from core/compaction, and writes a report
- * file. v1 is read-only: agentmemory data is never mutated — the report
- * lists the preserved set and drop candidates for later review.
+ * On session end, fetches the session's observations from agentmemory,
+ * applies the two-layer filter from core/compaction — L1 structural rules,
+ * then the LLM keep/drop judge (compaction-judge.ts, which replaced the
+ * local jevos server in 0.4.0) — writes a report file, and hands drop
+ * verdicts to compaction-deleter for real deletion.
  *
  * Every failure path returns null so the hook degrades to "compaction
  * did not run" (the existing pipeline is untouched).
@@ -15,8 +15,6 @@ import { mkdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import {
-  KEEP_CALL_INSTRUCTIONS,
-  buildState,
   compactObservations,
   dropRate,
   structuralDropReason,
@@ -25,14 +23,10 @@ import {
 } from "../../core/compaction.js";
 import { findSession, listObservations } from "./client.js";
 import { getConfig } from "./hooks/_shared.js";
+import { judgeObservations } from "./compaction-judge.js";
 import { deleteDroppedObservations } from "./compaction-deleter.js";
 
 const DEBUG = process.env.OH_AM_DEBUG === "1";
-const CONCURRENCY = 4;
-
-interface SystemOneAnswer {
-  answers?: Record<string, { noul?: number }>;
-}
 
 export async function runSessionCompaction(
   sessionId: string,
@@ -40,6 +34,10 @@ export async function runSessionCompaction(
 ): Promise<CompactionResult | null> {
   const cfg = getConfig().compaction;
   if (!cfg.enabled) return null;
+  if (!cfg.llm.baseUrl || !cfg.llm.model) {
+    warnMissingLlmConfig();
+    return null;
+  }
 
   try {
     const [sessionRow, rawObservations] = await Promise.all([
@@ -62,33 +60,21 @@ export async function runSessionCompaction(
     const goal = (sessionRow?.firstPrompt ?? "").slice(0, 200) ||
       "recent coding session observations";
 
-    const scores = new Map<string, number | null>();
-    const queue = observations
-      .filter((o) => structuralDropReason(o) === null)
-      .map(
-        (o) => async (): Promise<void> => {
-          try {
-            scores.set(o.id, await scoreKeepCall(cfg.baseUrl, cfg.timeoutMs, buildState(goal, o)));
-          } catch {
-            scores.set(o.id, null);
-          }
-        },
-      );
-    await runWithConcurrency(queue, CONCURRENCY);
+    const toScore = observations.filter((o) => structuralDropReason(o) === null);
+    const scores = await judgeObservations(cfg.llm, cfg.timeoutMs, goal, toScore);
 
     const result = compactObservations(
       goal,
       observations,
       scores,
-      { keepThreshold: cfg.keepThreshold, importanceGuard: cfg.importanceGuard },
+      { importanceGuard: cfg.importanceGuard },
       { sessionId, project },
     );
 
-    const needScoreCount = queue.length;
-    if (needScoreCount > 0 && result.scoredCount === 0) {
+    if (toScore.length > 0 && result.scoredCount === 0) {
       if (DEBUG) {
         console.error(
-          `[oh-am] compaction skipped for ${sessionId}: jevos unreachable (${result.errorCount} errors)`,
+          `[oh-am] compaction skipped for ${sessionId}: judge unreachable (${result.errorCount} errors)`,
         );
       }
       return null;
@@ -114,46 +100,16 @@ export async function runSessionCompaction(
   }
 }
 
-async function scoreKeepCall(
-  baseUrl: string,
-  timeoutMs: number,
-  state: Record<string, unknown>,
-): Promise<number> {
-  const res = await fetch(`${baseUrl}/v1/systemone`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model: "jev-latest",
-      state,
-      questions: {
-        keep_call: { type: "noul", instructions: KEEP_CALL_INSTRUCTIONS },
-      },
-    }),
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  if (!res.ok) {
-    throw new Error(`jevos ${res.status}`);
-  }
-  const data = (await res.json()) as SystemOneAnswer;
-  const noul = data.answers?.keep_call?.noul;
-  if (typeof noul !== "number") {
-    throw new Error("jevos returned no noul");
-  }
-  return noul;
-}
+let warnedMissingLlm = false;
 
-async function runWithConcurrency(
-  tasks: Array<() => Promise<void>>,
-  limit: number,
-): Promise<void> {
-  let next = 0;
-  const workers = Array.from({ length: Math.min(limit, tasks.length) }, async () => {
-    while (next < tasks.length) {
-      const task = tasks[next++];
-      await task();
-    }
-  });
-  await Promise.all(workers);
+/** Compaction enabled but no judge configured — this used to skip silently
+ * for weeks (see CHANGELOG 0.4.0). Warn once per plugin process. */
+function warnMissingLlmConfig(): void {
+  if (warnedMissingLlm) return;
+  warnedMissingLlm = true;
+  console.error(
+    "[oh-am] compaction enabled but compaction.llm.baseUrl/model is not set — configure compaction.llm in oh-am.jsonc, or set compaction.enabled=false",
+  );
 }
 
 export async function writeReport(

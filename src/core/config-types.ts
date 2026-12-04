@@ -30,16 +30,24 @@ export interface SessionGcConfig {
   maxAgeDays?: number;
 }
 
-export interface CompactionConfig {
-  /** Score observations with a local jevos decision model on session idle. Default false. */
-  enabled?: boolean;
-  /** jevos /v1/systemone endpoint. */
+export interface CompactionLlmConfig {
+  /** OpenAI-compatible chat completions base URL (no /chat/completions suffix).
+   *  Example: https://api.z.ai/api/coding/paas/v4 */
   baseUrl?: string;
-  /** Minimum keep_call noul probability to keep an observation. Default 0.35. */
-  keepThreshold?: number;
+  /** Judge model id. Example: glm-5.3-flash. */
+  model?: string;
+  /** Bearer token. Env OH_AM_LLM_API_KEY takes precedence. */
+  apiKey?: string;
+}
+
+export interface CompactionConfig {
+  /** Judge each non-structural observation with an LLM on session idle. Default false. */
+  enabled?: boolean;
+  /** Judge LLM endpoint + model. Required when enabled. */
+  llm?: CompactionLlmConfig;
   /** Observations with importance >= this are always kept. Default 2. */
   importanceGuard?: number;
-  /** Per-request jevos timeout in ms. Default 15000. */
+  /** Per-request LLM timeout in ms. Default 60000. */
   timeoutMs?: number;
   /** Max observations scored per session. Default 500. */
   maxObservations?: number;
@@ -72,7 +80,7 @@ export interface OhAmConfig {
   /** Stale session GC (agentmemory-side only). */
   sessionGc?: SessionGcConfig;
 
-  /** Observation compaction via local jevos decision model. */
+  /** Observation compaction with an LLM judge (see CompactionConfig). */
   compaction?: CompactionConfig;
 
   /** Verbose stderr logging. Env OH_AM_DEBUG=1 takes precedence. */
@@ -92,8 +100,7 @@ export interface ResolvedConfig {
   sessionGc: { enabled: boolean; maxAgeDays: number };
   compaction: {
     enabled: boolean;
-    baseUrl: string;
-    keepThreshold: number;
+    llm: { baseUrl: string; model: string; apiKey: string };
     importanceGuard: number;
     timeoutMs: number;
     maxObservations: number;
@@ -116,10 +123,9 @@ export const DEFAULT_CONFIG: ResolvedConfig = {
   sessionGc: { enabled: false, maxAgeDays: 7 },
   compaction: {
     enabled: false,
-    baseUrl: "http://127.0.0.1:8017",
-    keepThreshold: 0.35,
+    llm: { baseUrl: "", model: "", apiKey: "" },
     importanceGuard: 2,
-    timeoutMs: 15000,
+    timeoutMs: 60000,
     maxObservations: 500,
     outputDir: "~/.local/share/oh-am/compaction",
   },

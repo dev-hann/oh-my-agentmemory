@@ -4,6 +4,34 @@ All notable changes to oh-my-agentmemory are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-05
+
+### Removed — jevos observation scoring
+- The local [jevos](https://github.com/feder-cr/jev) decision server is
+  gone: it held ~4 GB resident (4.9 GB peak) around the clock on a 24 GB
+  machine while only being called at session idle. `compaction.baseUrl`
+  and `compaction.keepThreshold` (jev's calibrated noul threshold) are
+  removed with it.
+- jev benchmark tooling removed: `scripts/benchmark-backfill.ts`,
+  `scripts/benchmark-compare.ts`, `scripts/benchmark-corpus.json`.
+
+### Added — configurable LLM judge
+- `compaction.llm` (`baseUrl`, `model`, `apiKey`; env `OH_AM_LLM_API_KEY`
+  wins): session observations are judged keep/drop against any
+  OpenAI-compatible chat completions endpoint, in batches of 40 with
+  2-way concurrency. Default target: z.ai coding plan `glm-5.3-flash`
+  with `thinking` disabled (GLM-5.x models think by default — ~2x latency
+  and reasoning tokens billed as output on a classification task).
+- Verdicts are categorical keep/drop, so `keepThreshold` calibration is
+  gone: keep iff the judge says keep OR `importance >= 2` (unchanged).
+  Judge errors, unparsable batches, and unknown ids still default to
+  keep, and an unreachable judge skips compaction entirely, as before.
+  429/5xx/network errors retry once. Free-text rationale is not requested
+  (audit relies on the existing content snapshots).
+- `compaction.timeoutMs` default raised 15000 → 60000 (cloud LLM latency).
+- When `compaction.enabled` is true but `compaction.llm` is not configured,
+  a one-time warning is logged instead of skipping silently.
+
 ## [0.3.0] - 2026-10-12
 
 ### Changed — OpenCode V2 plugin API (breaking)
