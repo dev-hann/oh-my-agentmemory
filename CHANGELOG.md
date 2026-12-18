@@ -4,7 +4,12 @@ All notable changes to oh-my-agentmemory are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.4.0] - 2026-12-05
+## [0.4.0] - 2026-12-19
+
+### Added — OpenClaw adapter
+- Opt-in per-agent guidance for proactive recall and saving decisions or
+  lessons through an existing AgentMemory MCP connection. Guidance only
+  names tools available on the current turn.
 
 ### Removed — jevos observation scoring
 - The local [jevos](https://github.com/feder-cr/jev) decision server is

@@ -1,0 +1,18 @@
+{
+  "id": "oh-my-agentmemory",
+  "name": "oh-my-agentmemory",
+  "description": "Encourage proactive use of the existing AgentMemory MCP tools in OpenClaw.",
+  "activation": { "onStartup": true },
+  "contracts": { "conversationAccess": ["read"] },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "agentIds": {
+        "type": "array",
+        "items": { "type": "string", "minLength": 1 },
+        "uniqueItems": true
+      }
+    }
+  }
+}

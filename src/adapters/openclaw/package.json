@@ -1,0 +1,13 @@
+{
+  "name": "oh-my-agentmemory-openclaw",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "openclaw": {
+    "extensions": ["./index.ts"],
+    "compat": {
+      "pluginApi": ">=2026.12.12",
+      "minGatewayVersion": "2026.12.12"
+    }
+  }
+}

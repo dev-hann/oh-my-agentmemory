@@ -292,6 +292,21 @@ bun ~/.jcode/plugins/oh-am/src/adapters/jcode/jcode-entry.ts
 
 Phase coverage differs slightly: `intent` (user-prompt keyword detection) is delegated to the overlay policy — jcode has no per-message hook — and `enforcement` is handled by the overlay plus a throttled `post_tool_feedback` reminder rather than a per-turn system-prompt transform.
 
+## OpenClaw support
+
+OpenClaw 2026.12.12 or later can use this adapter with an existing `mcp.servers.agentmemory` connection. It adds per-turn guidance for recall, decisions, and lessons based on the tools available to the selected agent. It does not install an MCP server or write memories itself.
+
+From the repository root:
+
+```bash
+openclaw plugins install --link --accept-capabilities ./src/adapters/openclaw
+openclaw config set plugins.entries.oh-my-agentmemory.config.agentIds '["clawbot"]' --strict-json
+```
+
+Replace `clawbot` with your agent's ID. The plugin requests conversation access to check the current user message for explicit recall or save requests. If loading it manually via `plugins.load.paths`, set `plugins.entries.oh-my-agentmemory.hooks.allowConversationAccess` to `true` as well. Keep the checkout in place while it is linked.
+
+Run `openclaw config validate`. In a test session, ask about a prior decision or say “remember this” with a test fact and check the turn for an `agentmemory__` tool call. Disable the adapter with `openclaw plugins disable oh-my-agentmemory`.
+
 ---
 
 ## Slash commands
